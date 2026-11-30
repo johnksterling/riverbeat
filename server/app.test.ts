@@ -164,6 +164,21 @@ describe('RiverBeat API & SQLite Database', () => {
 
       const missingTrip = await fetch(`${baseUrl}/api/trips/9999`);
       expect(missingTrip.status).toBe(404);
+
+      const missingTokenRes = await fetch(`${baseUrl}/api/google-photos/sessions`, {
+        method: 'POST',
+      });
+      expect(missingTokenRes.status).toBe(400);
+
+      const badHostRes = await fetch(`${baseUrl}/api/google-photos/download`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Google-Access-Token': 'fake-token',
+        },
+        body: JSON.stringify({ baseUrl: 'https://evil.example.com/photo.jpg' }),
+      });
+      expect(badHostRes.status).toBe(400);
     });
   });
 

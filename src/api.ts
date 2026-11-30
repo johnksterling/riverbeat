@@ -191,4 +191,77 @@ export const api = {
       handleResponse<ConditionsLookupResult>(r)
     );
   },
+
+  // Google Photos Picker Proxy
+  createGooglePhotosSession(accessToken: string): Promise<{
+    id: string;
+    pickerUri: string;
+    pollingConfig?: { pollInterval?: string; timeoutIn?: string };
+  }> {
+    return apiFetch('/api/google-photos/sessions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Google-Access-Token': accessToken,
+      },
+      body: JSON.stringify({}),
+    }).then((r) => handleResponse(r));
+  },
+
+  getGooglePhotosSession(
+    sessionId: string,
+    accessToken: string
+  ): Promise<{
+    id: string;
+    mediaItemsSet?: boolean;
+    pollingConfig?: { pollInterval?: string; timeoutIn?: string };
+  }> {
+    return apiFetch(`/api/google-photos/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: { 'X-Google-Access-Token': accessToken },
+    }).then((r) => handleResponse(r));
+  },
+
+  listGooglePhotosItems(
+    sessionId: string,
+    accessToken: string
+  ): Promise<{
+    mediaItems: Array<{
+      id: string;
+      createTime?: string;
+      type?: string;
+      mediaFile?: {
+        baseUrl?: string;
+        mimeType?: string;
+        filename?: string;
+      };
+    }>;
+  }> {
+    return apiFetch(`/api/google-photos/sessions/${encodeURIComponent(sessionId)}/items`, {
+      headers: { 'X-Google-Access-Token': accessToken },
+    }).then((r) => handleResponse(r));
+  },
+
+  async downloadGooglePhotoFile(
+    baseUrl: string,
+    filename: string,
+    mimeType: string,
+    accessToken: string
+  ): Promise<File> {
+    const res = await apiFetch('/api/google-photos/download', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Google-Access-Token': accessToken,
+      },
+      body: JSON.stringify({ baseUrl }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || 'Failed to download photo from Google Photos');
+    }
+    const blob = await res.blob();
+    return new File([blob], filename || `google-photo-${Date.now()}.jpg`, {
+      type: mimeType || blob.type || 'image/jpeg',
+    });
+  },
 };

@@ -757,6 +757,169 @@ export function createApp(db: DatabaseSync, customAuthConfig?: AuthConfig) {
     });
   });
 
+  // ==================== GOOGLE PHOTOS PICKER PROXY ====================
+
+  function getGooglePhotosToken(req: express.Request): string {
+    const headerToken = req.headers['x-google-access-token'];
+    return typeof headerToken === 'string' ? headerToken.trim() : '';
+  }
+
+  app.post('/api/google-photos/sessions', async (req, res) => {
+    const accessToken = getGooglePhotosToken(req);
+    if (!accessToken) {
+      res.status(400).json({ error: 'Missing Google Photos access token' });
+      return;
+    }
+    try {
+      const upstream = await fetch('https://photospicker.googleapis.com/v1/sessions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({}),
+        signal: AbortSignal.timeout(10000),
+      });
+      const body = await upstream.json().catch(() => ({}));
+      if (!upstream.ok) {
+        res.status(upstream.status).json({
+          error:
+            (body as { error?: { message?: string } })?.error?.message ||
+            'Failed to create Google Photos Picker session',
+        });
+        return;
+      }
+      res.json(body);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Google Photos Picker request failed',
+      });
+    }
+  });
+
+  app.get('/api/google-photos/sessions/:sessionId', async (req, res) => {
+    const accessToken = getGooglePhotosToken(req);
+    const { sessionId } = req.params;
+    if (!accessToken || !/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
+      res.status(400).json({ error: 'Invalid Google Photos session request' });
+      return;
+    }
+    try {
+      const upstream = await fetch(
+        `https://photospicker.googleapis.com/v1/sessions/${encodeURIComponent(sessionId)}`,
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          signal: AbortSignal.timeout(10000),
+        }
+      );
+      const body = await upstream.json().catch(() => ({}));
+      if (!upstream.ok) {
+        res.status(upstream.status).json({
+          error:
+            (body as { error?: { message?: string } })?.error?.message ||
+            'Failed to poll Google Photos Picker session',
+        });
+        return;
+      }
+      res.json(body);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Google Photos Picker poll failed',
+      });
+    }
+  });
+
+  app.get('/api/google-photos/sessions/:sessionId/items', async (req, res) => {
+    const accessToken = getGooglePhotosToken(req);
+    const { sessionId } = req.params;
+    if (!accessToken || !/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
+      res.status(400).json({ error: 'Invalid Google Photos session request' });
+      return;
+    }
+    try {
+      const allItems: unknown[] = [];
+      let pageToken = '';
+      do {
+        const qs = new URLSearchParams({ sessionId, pageSize: '100' });
+        if (pageToken) qs.set('pageToken', pageToken);
+        const upstream = await fetch(
+          `https://photospicker.googleapis.com/v1/mediaItems?${qs.toString()}`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(10000),
+          }
+        );
+        const body = (await upstream.json().catch(() => ({}))) as {
+          mediaItems?: unknown[];
+          nextPageToken?: string;
+          error?: { message?: string };
+        };
+        if (!upstream.ok) {
+          res.status(upstream.status).json({
+            error: body?.error?.message || 'Failed to list picked Google Photos items',
+          });
+          return;
+        }
+        if (Array.isArray(body.mediaItems)) {
+          allItems.push(...body.mediaItems);
+        }
+        pageToken = body.nextPageToken ?? '';
+      } while (pageToken);
+
+      res.json({ mediaItems: allItems });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to fetch picked Google Photos',
+      });
+    }
+  });
+
+  app.post('/api/google-photos/download', async (req, res) => {
+    const accessToken = getGooglePhotosToken(req);
+    const baseUrl = String(req.body?.baseUrl ?? '').trim();
+    if (!accessToken || !baseUrl) {
+      res.status(400).json({ error: 'Missing Google Photos access token or baseUrl' });
+      return;
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(baseUrl);
+    } catch {
+      res.status(400).json({ error: 'Invalid baseUrl' });
+      return;
+    }
+
+    const host = parsedUrl.hostname.toLowerCase();
+    if (
+      parsedUrl.protocol !== 'https:' ||
+      (!host.endsWith('.googleusercontent.com') && !host.endsWith('.googleapis.com'))
+    ) {
+      res.status(400).json({ error: 'Untrusted Google Photos media host' });
+      return;
+    }
+
+    try {
+      const downloadUrl = baseUrl.includes('=') ? baseUrl : `${baseUrl}=d`;
+      const upstream = await fetch(downloadUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ error: 'Failed to download Google Photo' });
+        return;
+      }
+      const contentType = upstream.headers.get('content-type') || 'image/jpeg';
+      const arrayBuf = await upstream.arrayBuffer();
+      res.setHeader('Content-Type', contentType);
+      res.send(Buffer.from(arrayBuf));
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to download Google Photo',
+      });
+    }
+  });
+
   // Serve built frontend in production
   const distPath = path.resolve(__dirname, '../dist');
   if (process.env.NODE_ENV === 'production' && fs.existsSync(distPath)) {

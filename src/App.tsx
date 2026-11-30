@@ -1503,6 +1503,7 @@ export function App() {
       {photoImportOpen && (
         <PhotoImportModal
           locations={locations}
+          googleClientId={googleClientId}
           onClose={() => setPhotoImportOpen(false)}
           onImported={async () => {
             setPhotoImportOpen(false);

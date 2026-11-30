@@ -26,7 +26,11 @@ function toValidDate(val: unknown): Date | null {
  * Extracts EXIF DateTimeOriginal / CreateDate and GPS coordinates from an image File.
  * Falls back to `file.lastModified` when no EXIF timestamp is present.
  */
-export async function extractPhotoMeta(file: File, index: number): Promise<ExtractedPhoto> {
+export async function extractPhotoMeta(
+  file: File,
+  index: number,
+  fallbackIsoDate?: string
+): Promise<ExtractedPhoto> {
   const id = `${file.name}-${file.size}-${file.lastModified}-${index}`;
   const previewUrl = URL.createObjectURL(file);
 
@@ -66,6 +70,14 @@ export async function extractPhotoMeta(file: File, index: number): Promise<Extra
     // Some formats (e.g., PNGs without EXIF or stripped JPEGs) may throw; fall back gracefully
   }
 
+  if (!takenDate && fallbackIsoDate) {
+    const fallbackFromCloud = toValidDate(fallbackIsoDate);
+    if (fallbackFromCloud) {
+      takenDate = fallbackFromCloud;
+      dateSource = 'exif';
+    }
+  }
+
   if (!takenDate && file.lastModified) {
     const fallback = new Date(file.lastModified);
     if (!Number.isNaN(fallback.getTime())) {
@@ -88,7 +100,10 @@ export async function extractPhotoMeta(file: File, index: number): Promise<Extra
   };
 }
 
-export async function extractPhotosMeta(files: FileList | File[]): Promise<ExtractedPhoto[]> {
+export async function extractPhotosMeta(
+  files: FileList | File[],
+  fallbackDates?: Array<string | undefined>
+): Promise<ExtractedPhoto[]> {
   const list = Array.from(files);
-  return Promise.all(list.map((file, idx) => extractPhotoMeta(file, idx)));
+  return Promise.all(list.map((file, idx) => extractPhotoMeta(file, idx, fallbackDates?.[idx])));
 }

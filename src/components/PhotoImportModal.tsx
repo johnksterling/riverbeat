@@ -22,10 +22,12 @@ import {
 } from '../../shared/photoSessions.ts';
 import { api } from '../api.ts';
 import { extractPhotosMeta, type ExtractedPhoto } from '../utils/exif.ts';
+import { pickFromGooglePhotos } from '../utils/googlePhotos.ts';
 import { StarRating } from './StarRating.tsx';
 
 interface PhotoImportModalProps {
   locations: Location[];
+  googleClientId?: string | null;
   onClose: () => void;
   onImported: () => Promise<void> | void;
 }
@@ -45,11 +47,14 @@ const CREATE_NEW_BEAT_VALUE = -1;
 
 export const PhotoImportModal: React.FC<PhotoImportModalProps> = ({
   locations,
+  googleClientId,
   onClose,
   onImported,
 }) => {
   const [photos, setPhotos] = useState<ExtractedPhoto[]>([]);
   const [extracting, setExtracting] = useState(false);
+  const [pickingGooglePhotos, setPickingGooglePhotos] = useState(false);
+  const [googlePhotosStatus, setGooglePhotosStatus] = useState('');
   const [maxGapHours, setMaxGapHours] = useState<number>(6);
   const [drafts, setDrafts] = useState<EditableSessionDraft[]>([]);
   const [importing, setImporting] = useState(false);
@@ -144,14 +149,19 @@ export const PhotoImportModal: React.FC<PhotoImportModalProps> = ({
     }
   };
 
-  const handleFilesSelected = async (fileList: FileList | File[]) => {
-    const incoming = Array.from(fileList).filter((f) => f.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp|gif)$/i.test(f.name));
+  const handleFilesSelected = async (
+    fileList: FileList | File[],
+    fallbackDates?: Array<string | undefined>
+  ) => {
+    const incoming = Array.from(fileList).filter(
+      (f) => f.type.startsWith('image/') || /\.(heic|heif|jpe?g|png|webp|gif)$/i.test(f.name)
+    );
     if (incoming.length === 0) return;
 
     setError('');
     setExtracting(true);
     try {
-      const extracted = await extractPhotosMeta(incoming);
+      const extracted = await extractPhotosMeta(incoming, fallbackDates);
       const merged = [...photos, ...extracted];
       setPhotos(merged);
       rebuildDrafts(merged, maxGapHours);
@@ -159,6 +169,30 @@ export const PhotoImportModal: React.FC<PhotoImportModalProps> = ({
       setError('Could not read metadata from one or more photos.');
     } finally {
       setExtracting(false);
+    }
+  };
+
+  const handlePickGooglePhotos = async () => {
+    if (!googleClientId) {
+      setError('Google Photos Picker requires GOOGLE_CLIENT_ID to be configured on the server.');
+      return;
+    }
+    setError('');
+    setPickingGooglePhotos(true);
+    setGooglePhotosStatus('Starting Google Photos Picker...');
+    try {
+      const picked = await pickFromGooglePhotos(googleClientId, setGooglePhotosStatus);
+      if (picked.length > 0) {
+        await handleFilesSelected(
+          picked.map((p) => p.file),
+          picked.map((p) => p.createTime)
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Google Photos Picker failed.');
+    } finally {
+      setPickingGooglePhotos(false);
+      setGooglePhotosStatus('');
     }
   };
 
@@ -319,52 +353,83 @@ export const PhotoImportModal: React.FC<PhotoImportModalProps> = ({
             </div>
           )}
 
-          {/* Dropzone */}
-          <label
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragOver(true);
-            }}
-            onDragLeave={() => setDragOver(false)}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragOver(false);
-              if (e.dataTransfer.files) {
-                void handleFilesSelected(e.dataTransfer.files);
-              }
-            }}
-            className={`flex flex-col items-center justify-center gap-2 p-6 rounded-2xl border-2 border-dashed transition-colors cursor-pointer ${
-              dragOver
-                ? 'border-teal-500 bg-teal-50/70'
-                : 'border-slate-300 bg-slate-50/70 hover:border-teal-400 hover:bg-teal-50/30'
-            }`}
-          >
-            {extracting ? (
-              <Loader2 className="w-7 h-7 animate-spin text-teal-600" />
-            ) : (
-              <Upload className="w-7 h-7 text-teal-600" />
-            )}
-            <div className="text-sm font-semibold text-slate-800">
-              {extracting
-                ? 'Reading EXIF timestamps & GPS coordinates...'
-                : 'Drop past fishing photos here or click to select'}
-            </div>
-            <div className="text-xs text-slate-500">
-              Supports JPEG, HEIC/HEIF, PNG, WebP • Groups photos by time &amp; location automatically
-            </div>
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                if (e.target.files) {
-                  void handleFilesSelected(e.target.files);
-                  e.target.value = '';
+          {/* Dropzone + Google Photos Picker */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <label
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOver(false);
+                if (e.dataTransfer.files) {
+                  void handleFilesSelected(e.dataTransfer.files);
                 }
               }}
-            />
-          </label>
+              className={`md:col-span-2 flex flex-col items-center justify-center gap-2 p-6 rounded-2xl border-2 border-dashed transition-colors cursor-pointer ${
+                dragOver
+                  ? 'border-teal-500 bg-teal-50/70'
+                  : 'border-slate-300 bg-slate-50/70 hover:border-teal-400 hover:bg-teal-50/30'
+              }`}
+            >
+              {extracting ? (
+                <Loader2 className="w-7 h-7 animate-spin text-teal-600" />
+              ) : (
+                <Upload className="w-7 h-7 text-teal-600" />
+              )}
+              <div className="text-sm font-semibold text-slate-800 text-center">
+                {extracting
+                  ? 'Reading EXIF timestamps & GPS coordinates...'
+                  : 'Drop past fishing photos here or click to select'}
+              </div>
+              <div className="text-xs text-slate-500 text-center">
+                JPEG, HEIC/HEIF, PNG, WebP • Groups photos by time &amp; location
+              </div>
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files) {
+                    void handleFilesSelected(e.target.files);
+                    e.target.value = '';
+                  }
+                }}
+              />
+            </label>
+
+            <button
+              type="button"
+              onClick={handlePickGooglePhotos}
+              disabled={pickingGooglePhotos || extracting || !googleClientId}
+              title={
+                googleClientId
+                  ? 'Select photos directly from Google Photos with original GPS & timestamps'
+                  : 'Configure GOOGLE_CLIENT_ID on the server to enable Google Photos Picker'
+              }
+              className="flex flex-col items-center justify-center gap-2 p-5 rounded-2xl border-2 border-slate-200 bg-white hover:border-sky-400 hover:bg-sky-50/40 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed text-center"
+            >
+              {pickingGooglePhotos ? (
+                <Loader2 className="w-7 h-7 animate-spin text-sky-600" />
+              ) : (
+                <div className="w-9 h-9 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center font-extrabold text-base">
+                  G
+                </div>
+              )}
+              <div className="text-sm font-bold text-slate-800">
+                {pickingGooglePhotos ? 'Picking from Google Photos...' : 'Pick from Google Photos'}
+              </div>
+              <div className="text-[11px] text-slate-500 leading-snug">
+                {googlePhotosStatus ||
+                  (googleClientId
+                    ? 'Imports originals with GPS & date intact'
+                    : 'Requires GOOGLE_CLIENT_ID')}
+              </div>
+            </button>
+          </div>
 
           {/* Summary & Grouping Controls */}
           {photos.length > 0 && (
